@@ -1,1 +1,174 @@
 
+import sqlite3
+from pathlib import Path
+
+# Locația bazei de date
+DATABASE_PATH = Path(__file__).parent / "products.db"
+
+
+# 1. CONECTARE LA BAZA DE DATE
+
+def connect_db():
+    connection = sqlite3.connect(DATABASE_PATH)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+
+# 2. CREAREA TABELELOR
+
+def create_tables():
+    connection = connect_db()
+    cursor = connection.cursor()
+
+    # Tabela principală de produse
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            brand TEXT NOT NULL,
+            price REAL NOT NULL,
+            rating REAL,
+            memory INTEGER,
+            battery INTEGER,
+            has_5g INTEGER,
+            image TEXT,
+            url TEXT,
+            UNIQUE(name, category)
+        )
+    """)
+
+    # Tabela nouă pentru istoricul modificărilor de preț
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS price_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL,
+            price REAL NOT NULL,
+            recorded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        )
+    """)
+
+    connection.commit()
+    connection.close()
+
+
+
+# 3. INSERARE ȘI ACTUALIZARE CU ISTORIC 
+
+def insert_products(products):
+    connection = connect_db()
+    cursor = connection.cursor()
+
+    for product in products:
+        # Verificăm dacă produsul există deja în baza de date
+        cursor.execute(
+            "SELECT id, price FROM products WHERE name = ? AND category = ?",
+            (product["name"], product["category"])
+        )
+        existing = cursor.fetchone()
+
+        if existing:
+            product_id = existing["id"]
+            old_price = existing["price"]
+            new_price = product["price"]
+
+            # Actualizăm informațiile despre produs (preț curent, rating, link, imagine)
+            cursor.execute("""
+                UPDATE products
+                SET price = ?, rating = ?, image = ?, url = ?
+                WHERE id = ?
+            """, (new_price, product["rating"], product["image"], product["url"], product_id))
+
+            # Dacă prețul s-a schimbat față de ultima rulare, salvăm noua valoare în istoric
+            if old_price != new_price:
+                cursor.execute("""
+                    INSERT INTO price_history (product_id, price)
+                    VALUES (?, ?)
+                """, (product_id, new_price))
+
+        else:
+            # Produs nou -> Îl introducem în 'products'
+            cursor.execute("""
+                INSERT INTO products (
+                    name, category, brand, price, rating, memory, battery, has_5g, image, url
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                product["name"],
+                product["category"],
+                product["brand"],
+                product["price"],
+                product["rating"],
+                product["memory"],
+                product["battery"],
+                int(product["5g"]),
+                product["image"],
+                product["url"]
+            ))
+
+            # Preluăm ID-ul atribuit automat produsului proaspăt creat
+            product_id = cursor.lastrowid
+
+            # Salvăm prețul de pornire în istoricul de prețuri
+            cursor.execute("""
+                INSERT INTO price_history (product_id, price)
+                VALUES (?, ?)
+            """, (product_id, product["price"]))
+
+    connection.commit()
+    connection.close()
+
+
+# 4. PRELUAREA PRODUSELOR
+
+
+def get_products():
+    connection = connect_db()
+    cursor = connection.cursor()
+
+    cursor.execute("SELECT * FROM products")
+    rows = cursor.fetchall()
+
+    products = []
+    for row in rows:
+        product = dict(row)
+        product["5g"] = bool(product.pop("has_5g"))
+        products.append(product)
+
+    connection.close()
+    return products
+
+
+
+# 5. PRELUAREA ISTORICULUI DE PREȚ PENTRU UN PRODUS
+
+def get_price_history(product_id):
+    """Extrage toate modificările de preț înregistrate pentru un anumit produs."""
+    connection = connect_db()
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT price, recorded_at 
+        FROM price_history 
+        WHERE product_id = ? 
+        ORDER BY recorded_at ASC
+    """, (product_id,))
+
+    rows = cursor.fetchall()
+    connection.close()
+    return [dict(row) for row in rows]
+
+
+
+# 6. VERIFICAREA BAZEI DE DATE
+
+def database_has_products():
+    connection = connect_db()
+    cursor = connection.cursor()
+
+    cursor.execute("SELECT COUNT(*) FROM products")
+    count = cursor.fetchone()[0]
+
+    connection.close()
+    return count > 0
