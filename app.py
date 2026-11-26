@@ -65,7 +65,6 @@ def calculate_score(product, max_price, match_score=100):
 
 # 4. FILTRAREA PRODUSELOR
 
-
 def filter_products(
     data,
     category,
